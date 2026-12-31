@@ -1,0 +1,56 @@
+name: PaisaPulse CI & Evals
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_llm_evals:
+        description: "Run live Gemini Flash LLM evals (3s sleep pacing)"
+        required: false
+        default: "false"
+
+jobs:
+  backend-and-deterministic-evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Run pytest (Milestones 1, 2, 4 SQL Analytics)
+        run: pytest backend/tests -v
+      - name: Run 50-Case Deterministic CI Eval Suite (₹0)
+        run: python evals/run_deterministic_ci.py
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install & Build Next.js Frontend
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
+
+  llm-evals:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_llm_evals == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+      - name: Run Live LLM Evals (3s pacing for Gemini Flash free tier)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          LLM_EVAL_SLEEP_SECONDS: "3.0"
+        run: python evals/run_llm_evals.py
