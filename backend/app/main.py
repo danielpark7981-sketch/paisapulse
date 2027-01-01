@@ -1,3 +1,7 @@
+import json
+import logging
+import re
+import traceback
 from typing import Any
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -31,6 +35,13 @@ from app.services.synthetic_ledger import generate_synthetic_indian_ledger
 from app.services.voice import parse_hinglish_cash_log
 
 
+logger = logging.getLogger("paisapulse.api")
+if not logger.handlers:
+    _h = logging.StreamHandler()
+    _h.setFormatter(logging.Formatter("%(levelname)s [api] %(message)s"))
+    logger.addHandler(_h)
+logger.setLevel(logging.INFO)
+
 limiter = Limiter(key_func=rate_limit_key)
 
 app = FastAPI(
@@ -41,27 +52,94 @@ app = FastAPI(
 app.state.limiter = limiter
 
 
+DEFAULT_ALLOWED_ORIGINS = (
+    "https://paisapulse-one.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+)
+VERCEL_ORIGIN_REGEX = r"^https://.*\.vercel\.app$"
+
+
+def parse_cors_origins(raw: str) -> list[str]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    items: list[str]
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            items = [str(x) for x in parsed] if isinstance(parsed, list) else [text]
+        except Exception:
+            items = text.split(",")
+    else:
+        items = text.split(",")
+    cleaned: list[str] = []
+    for item in items:
+        origin = item.strip().strip('"').strip("'").rstrip("/")
+        if origin and origin != "*" and origin not in cleaned:
+            cleaned.append(origin)
+    return cleaned
+
+
+def build_allowed_origins(raw: str) -> list[str]:
+    origins = parse_cors_origins(raw)
+    for required in DEFAULT_ALLOWED_ORIGINS:
+        if required not in origins:
+            origins.append(required)
+    return origins
+
+
+configured_origins = build_allowed_origins(settings.cors_origins)
+configured_origin_regex = settings.cors_origin_regex.strip() or VERCEL_ORIGIN_REGEX
+_compiled_origin_regex = re.compile(configured_origin_regex)
+
+
+def _cors_headers_for_request(request: Request) -> dict[str, str]:
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return {}
+    if origin in configured_origins or _compiled_origin_regex.match(origin):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {}
+
+
 @app.exception_handler(RateLimitExceeded)
 def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
     return JSONResponse(
         status_code=429,
+        headers=_cors_headers_for_request(request),
         content={
             "detail": f"Rate limit exceeded ({exc.detail}). Please try again later.",
         },
     )
 
 
-def parse_cors_origins(raw: str) -> list[str]:
-    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+@app.exception_handler(Exception)
+def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.error(
+        "Unhandled exception on %s %s:\n%s",
+        request.method,
+        request.url.path,
+        traceback.format_exc(),
+    )
+    return JSONResponse(
+        status_code=500,
+        headers=_cors_headers_for_request(request),
+        content={
+            "detail": f"Internal server error ({type(exc).__name__}): {exc}",
+        },
+    )
 
 
-configured_origins = parse_cors_origins(settings.cors_origins)
-allow_wildcard = "*" in configured_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"] if allow_wildcard else configured_origins,
-    allow_origin_regex=settings.cors_origin_regex.strip() or None,
-    allow_credentials=not allow_wildcard,
+    allow_origins=configured_origins,
+    allow_origin_regex=configured_origin_regex,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )

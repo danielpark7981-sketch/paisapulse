@@ -5,13 +5,31 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
 from app.config import REPO_ROOT
-from app.main import parse_cors_origins
+from app.main import app, build_allowed_origins, parse_cors_origins
 
 
 def test_cors_origins_env_parsing_and_preflight() -> None:
     env_cors = "http://localhost:3000, https://paisapulse.vercel.app/ "
     origins = parse_cors_origins(env_cors)
     assert origins == ["http://localhost:3000", "https://paisapulse.vercel.app"]
+
+    # JSON array input & wildcard stripping
+    json_origins = parse_cors_origins('["https://custom.example.com/", "*"]')
+    assert json_origins == ["https://custom.example.com"]
+    assert "*" not in build_allowed_origins("*")
+    assert "https://paisapulse-one.vercel.app" in build_allowed_origins("")
+    assert "http://localhost:3000" in build_allowed_origins("")
+
+    # Live app allows production Vercel domain and preview *.vercel.app subdomains
+    live_client = TestClient(app)
+    for origin in ("https://paisapulse-one.vercel.app", "https://paisapulse-git-preview.vercel.app"):
+        pf = live_client.options(
+            "/api/health",
+            headers={"Origin": origin, "Access-Control-Request-Method": "POST"},
+        )
+        assert pf.status_code == 200
+        assert pf.headers.get("access-control-allow-origin") == origin
+        assert pf.headers.get("access-control-allow-credentials") == "true"
 
     test_app = FastAPI()
     test_app.add_middleware(

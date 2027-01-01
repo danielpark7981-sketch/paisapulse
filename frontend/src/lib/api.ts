@@ -1,8 +1,29 @@
 import { getOrCreateGuestSessionId } from "./session";
 import { getSupabaseAccessToken } from "./supabase";
 
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://127.0.0.1:8000";
+const PROD_RENDER_API_URL = "https://paisapulse.onrender.com";
+
+export function getApiBaseUrl(): string {
+  const envUrl = (process.env.NEXT_PUBLIC_API_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname.toLowerCase();
+    const isVercelProd = host.endsWith("vercel.app");
+    const isLocalEnvUrl =
+      !envUrl ||
+      envUrl.includes("localhost") ||
+      envUrl.includes("127.0.0.1");
+    if (isVercelProd && isLocalEnvUrl) {
+      return PROD_RENDER_API_URL;
+    }
+  }
+
+  return envUrl || "http://127.0.0.1:8000";
+}
+
+export const API_BASE = getApiBaseUrl();
 
 export type ExpAVariant = "control_pie" | "treatment_reveal";
 
@@ -159,18 +180,26 @@ async function buildAuthHeaders(): Promise<Record<string, string>> {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const url = `${getApiBaseUrl()}${path}`;
   const authHeaders = await buildAuthHeaders();
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...authHeaders,
-      ...(init?.headers || {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders,
+        ...(init?.headers || {}),
+      },
+    });
+  } catch {
+    throw new Error(
+      `Cannot reach ${url} — backend may be waking up (Render Free takes ~40s). Retry in 10 seconds.`
+    );
+  }
   if (!res.ok) {
     const errText = await res.text();
-    throw new Error(extractApiErrorMessage(errText, `HTTP ${res.status}`));
+    throw new Error(extractApiErrorMessage(errText, `HTTP ${res.status} from ${url}`));
   }
   return res.json() as Promise<T>;
 }
@@ -215,20 +244,28 @@ export async function uploadStatementFile(
   userId: string,
   expAVariant: ExpAVariant
 ): Promise<LedgerLoadResponse> {
+  const url = `${getApiBaseUrl()}/api/ledger/upload`;
   const authHeaders = await buildAuthHeaders();
   const form = new FormData();
   form.append("file", file);
   form.append("user_id", userId);
   form.append("exp_a_variant", expAVariant);
-  const res = await fetch(`${API_BASE}/api/ledger/upload`, {
-    method: "POST",
-    headers: authHeaders,
-    body: form,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: authHeaders,
+      body: form,
+    });
+  } catch {
+    throw new Error(
+      `Cannot reach ${url} — backend may be waking up (Render Free takes ~40s). Retry in 10 seconds.`
+    );
+  }
   if (!res.ok) {
     const errText = await res.text();
     throw new Error(
-      extractApiErrorMessage(errText, `Upload failed (${res.status})`)
+      extractApiErrorMessage(errText, `Upload failed (HTTP ${res.status}) at ${url}`)
     );
   }
   return res.json() as Promise<LedgerLoadResponse>;
